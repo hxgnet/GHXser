@@ -30,25 +30,252 @@ label{display:block;font-size:12px;font-weight:650;color:#4a556b;margin:15px 0 7
 <div id="message" class="message" role="status"></div>
 </div>
 <div id="accountView" class="hidden"><div class="eyebrow">ACCOUNT CENTER</div><h1 class="heading">账号已登录</h1><p class="sub">你的 GHXser 身份已连接。</p><div class="profile"><div class="avatar" id="avatar">G</div><div><p id="profileName">GHXser 用户</p><small id="profileEmail"></small></div></div><button class="secondary" id="logout" type="button">退出登录</button></div>
+<div id="resetView" class="hidden"><div class="eyebrow">PASSWORD RESET</div><h1 class="heading">设置新密码</h1><p class="sub">身份验证已完成，请设置一个新的登录密码。</p><form id="resetForm"><label for="newPassword">新密码</label><input id="newPassword" type="password" minlength="8" maxlength="50" autocomplete="new-password" required placeholder="至少 8 位"><label for="confirmPassword">确认新密码</label><input id="confirmPassword" type="password" minlength="8" maxlength="50" autocomplete="new-password" required placeholder="再次输入新密码"><button class="primary" id="resetSubmit" type="submit">更新密码</button></form><div id="resetMessage" class="message show" role="status"></div></div>
 </section><p class="foot">安全认证由 Nhost 提供 · GHXser 统一账号</p>
 </main>
 <script type="module">
+/* GHXser Auth Controller — Nhost REST, PKCE, rotating refresh tokens */
 const SUBDOMAIN="pxofhqvxsaojlnubwole";
 const REGION="eu-central-1";
 const AUTH=`https://${SUBDOMAIN}.auth.${REGION}.nhost.run/v1`;
+const STORE={session:"ghxser_session_v2",legacy:"ghxser_session",verifier:"ghxser_pkce_verifier_v2",flow:"ghxser_auth_flow"};
 const $=id=>document.getElementById(id);
-let mode="login",busy=false;
-function show(msg,error=false){const el=$("message");el.textContent=msg;el.className="message show"+(error?" error":"")}
-function clearMsg(){$("message").className="message"}
-function setMode(next){mode=next;clearMsg();const signup=mode==="signup";$("loginTab").classList.toggle("active",!signup);$("signupTab").classList.toggle("active",signup);$("nameWrap").classList.toggle("hidden",!signup);$("title").textContent=signup?"创建你的账号":"欢迎回来";$("subtitle").textContent=signup?"注册后请打开邮箱中的验证链接，验证完成即可登录。":"登录你的 GHXser 账号，连接统一身份服务。";$("submit").textContent=signup?"创建账号并发送验证邮件":"登录";$("modeHint").textContent=signup?"已经有账号？":"还没有账号？";$("switchMode").textContent=signup?"返回登录":"创建账号";$("forgot").classList.toggle("hidden",signup);$("password").autocomplete=signup?"new-password":"current-password"}
-$("loginTab").onclick=()=>setMode("login");$("signupTab").onclick=()=>setMode("signup");$("switchMode").onclick=()=>setMode(mode==="login"?"signup":"login");
-function b64url(bytes){return btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"")}
-async function pkce(){const bytes=crypto.getRandomValues(new Uint8Array(32));const verifier=b64url(bytes);const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(verifier));return{verifier,challenge:b64url(digest)}}
-async function request(path,data){const r=await fetch(AUTH+path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});const body=await r.json().catch(()=>({}));if(!r.ok)throw new Error(body.message||body.error||"请求失败，请稍后重试");return body}
-function showAccount(session){localStorage.setItem("ghxser_session",JSON.stringify(session));$("authView").classList.add("hidden");$("accountView").classList.remove("hidden");const u=session.user||{};$("profileName").textContent=u.displayName||"GHXser 用户";$("profileEmail").textContent=u.email||"";$("avatar").textContent=(u.displayName||u.email||"G").slice(0,1).toUpperCase()}
-$("authForm").addEventListener("submit",async e=>{e.preventDefault();if(busy)return;busy=true;$("submit").disabled=true;clearMsg();const email=$("email").value.trim(),password=$("password").value;try{if(mode==="signup"){const {verifier,challenge}=await pkce();localStorage.setItem("ghxser_pkce_verifier",verifier);const displayName=$("displayName").value.trim();if(displayName&&!/^[\p{L}\p{N}\p{S} ,.'-]+$/u.test(displayName)){throw new Error("显示名称包含不支持的字符，请调整后重试。")}const options={locale:"zh",redirectTo:location.origin};if(displayName)options.displayName=displayName;const body=await request("/signup/email-password",{email,password,options,codeChallenge:challenge});if(body.session){showAccount(body.session)}else{show("验证邮件已发送至 "+email+"。请打开邮件中的验证链接完成验证，然后返回此页面登录。")}}else{const body=await request("/signin/email-password",{email,password});if(body.session)showAccount(body.session);else throw new Error("登录未完成，请检查邮箱是否已验证。")}}catch(err){show(err.message,true)}finally{busy=false;$("submit").disabled=false}});
-$("forgot").onclick=async()=>{const email=$("email").value.trim();if(!email){show("请先填写注册邮箱。",true);$("email").focus();return}try{const {verifier,challenge}=await pkce();localStorage.setItem("ghxser_pkce_verifier",verifier);await request("/user/password/reset",{email,options:{redirectTo:location.origin+"/?reset=1"},codeChallenge:challenge});show("如果该邮箱已注册，Nhost 会发送密码重置邮件。")}catch(err){show(err.message,true)}};
-$("logout").onclick=async()=>{const raw=localStorage.getItem("ghxser_session");try{if(raw){const s=JSON.parse(raw);await fetch(AUTH+"/signout",{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+s.accessToken},body:JSON.stringify({all:false})})}}catch{}localStorage.removeItem("ghxser_session");$("accountView").classList.add("hidden");$("authView").classList.remove("hidden");show("已退出当前账号。")};
-async function handleCallback(){const p=new URLSearchParams(location.search);const code=p.get("code");if(code){try{const verifier=localStorage.getItem("ghxser_pkce_verifier");if(!verifier)throw new Error("找不到本次验证所需的安全凭据，请在原设备和浏览器中重新操作。");const session=await request("/token/exchange",{code,codeVerifier:verifier});localStorage.removeItem("ghxser_pkce_verifier");history.replaceState({}, "", location.pathname);if(session.session)showAccount(session.session);else show("邮箱验证已完成，请使用邮箱和密码登录。")}catch(err){show("验证处理失败："+err.message,true)}}else{const saved=localStorage.getItem("ghxser_session");if(saved){try{showAccount(JSON.parse(saved))}catch{localStorage.removeItem("ghxser_session")}}}}
-handleCallback();
+let mode="login",busy=false,session=null;
+
+function message(text,error=false){
+  const el=$("message");
+  if(!el)return;
+  el.textContent=text;
+  el.className="message show"+(error?" error":"");
+}
+function clearMessage(){const el=$("message");if(el)el.className="message";}
+function setBusy(value){
+  busy=value;
+  const b=$("submit");
+  if(b){b.disabled=value;b.textContent=value?(mode==="signup"?"正在创建…":"正在登录…"):(mode==="signup"?"创建账号并发送验证邮件":"登录");}
+}
+function setMode(next){
+  mode=next;clearMessage();
+  const signup=mode==="signup";
+  $("loginTab").classList.toggle("active",!signup);
+  $("signupTab").classList.toggle("active",signup);
+  $("nameWrap").classList.toggle("hidden",!signup);
+  $("title").textContent=signup?"创建你的账号":"欢迎回来";
+  $("subtitle").textContent=signup?"注册后请打开邮箱中的验证链接，验证完成后即可登录。":"登录你的 GHXser 账号，连接统一身份服务。";
+  $("submit").textContent=signup?"创建账号并发送验证邮件":"登录";
+  $("modeHint").textContent=signup?"已经有账号？":"还没有账号？";
+  $("switchMode").textContent=signup?"返回登录":"创建账号";
+  $("forgot").classList.toggle("hidden",signup);
+  $("password").autocomplete=signup?"new-password":"current-password";
+}
+function b64url(buffer){
+  const bytes=new Uint8Array(buffer);let binary="";
+  for(let i=0;i<bytes.length;i++)binary+=String.fromCharCode(bytes[i]);
+  return btoa(binary).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
+}
+async function createPKCE(){
+  const random=crypto.getRandomValues(new Uint8Array(32));
+  const verifier=b64url(random);
+  const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(verifier));
+  return {verifier,challenge:b64url(digest)};
+}
+function saveFlow(type,verifier){
+  localStorage.setItem(STORE.verifier,verifier);
+  localStorage.setItem(STORE.flow,type);
+}
+function clearFlow(){
+  localStorage.removeItem(STORE.verifier);
+  localStorage.removeItem(STORE.flow);
+}
+function normalizeSession(data){
+  const s=data?.session||data;
+  if(!s?.accessToken||!s?.refreshToken)throw new Error("认证服务没有返回完整会话，请重试。");
+  return {...s,expiresAt:Date.now()+Math.max(60,Number(s.accessTokenExpiresIn)||900)*1000};
+}
+function persistSession(data){
+  session=normalizeSession(data);
+  localStorage.setItem(STORE.session,JSON.stringify(session));
+  localStorage.removeItem(STORE.legacy);
+  renderAccount();
+}
+function clearSession(){
+  session=null;
+  localStorage.removeItem(STORE.session);
+  localStorage.removeItem(STORE.legacy);
+}
+function friendlyError(err){
+  const raw=String(err?.message||"");
+  if(/redirectTo.*not allowed|redirect.*not allowed/i.test(raw))return "验证回跳地址未被 Nhost 允许。请在 Nhost Auth 的 Client URL 设置为 https://ghxser.pages.dev，并将 https://ghxser.pages.dev/* 加入 Allowed Redirect URLs。";
+  if(/email.*already|already.*email|user.*exists/i.test(raw))return "这个邮箱已经注册，请直接登录或使用密码重置。";
+  if(/invalid.*credentials|incorrect.*password|invalid.*password/i.test(raw))return "邮箱或密码不正确，请检查后重试。";
+  if(/email.*not.*verified|not.*verified/i.test(raw))return "邮箱尚未验证，请先打开注册邮件中的验证链接。";
+  if(/network|fetch/i.test(raw))return "网络连接失败，请检查网络后重试。";
+  return raw||"操作失败，请稍后重试。";
+}
+async function api(path,body={},accessToken=""){
+  const headers={"Content-Type":"application/json"};
+  if(accessToken)headers.Authorization="Bearer "+accessToken;
+  const response=await fetch(AUTH+path,{method:"POST",headers,body:JSON.stringify(body),cache:"no-store",credentials:"omit"});
+  const data=await response.json().catch(()=>({}));
+  if(!response.ok)throw new Error(data.message||data.error||("认证请求失败（"+response.status+"）"));
+  return data;
+}
+function showAuth(){
+  $("accountView").classList.add("hidden");
+  $("authView").classList.remove("hidden");
+  $("resetView")?.classList.add("hidden");
+}
+function renderAccount(){
+  if(!session)return showAuth();
+  $("authView").classList.add("hidden");
+  $("resetView")?.classList.add("hidden");
+  $("accountView").classList.remove("hidden");
+  const u=session.user||{};
+  $("profileName").textContent=u.displayName||"GHXser 用户";
+  $("profileEmail").textContent=u.email||"";
+  $("avatar").textContent=(u.displayName||u.email||"G").trim().slice(0,1).toUpperCase();
+}
+function showReset(){
+  $("authView").classList.add("hidden");
+  $("accountView").classList.add("hidden");
+  $("resetView")?.classList.remove("hidden");
+}
+async function refreshSession(force=false){
+  if(!session?.refreshToken)return null;
+  if(!force&&session.expiresAt>Date.now()+60000)return session;
+  try{
+    const fresh=await api("/token",{refreshToken:session.refreshToken});
+    persistSession(fresh);
+    return session;
+  }catch(e){
+    clearSession();
+    return null;
+  }
+}
+async function initSavedSession(){
+  let raw=localStorage.getItem(STORE.session)||localStorage.getItem(STORE.legacy);
+  if(!raw)return false;
+  try{
+    session=JSON.parse(raw);
+    if(!session?.accessToken||!session?.refreshToken)throw new Error("invalid session");
+    if(!session.expiresAt)session.expiresAt=Date.now()+Math.max(60,Number(session.accessTokenExpiresIn)||900)*1000;
+    const valid=await refreshSession(false);
+    if(valid){renderAccount();return true;}
+  }catch(e){}
+  clearSession();
+  return false;
+}
+$("loginTab").addEventListener("click",()=>setMode("login"));
+$("signupTab").addEventListener("click",()=>setMode("signup"));
+$("switchMode").addEventListener("click",()=>setMode(mode==="login"?"signup":"login"));
+
+$("authForm").addEventListener("submit",async event=>{
+  event.preventDefault();
+  if(busy)return;
+  const email=$("email").value.trim().toLowerCase();
+  const password=$("password").value;
+  if(!email||!password){message("请填写邮箱和密码。",true);return;}
+  if(mode==="signup"&&(password.length<8||password.length>50)){message("密码长度需为 8–50 位。",true);return;}
+  if(mode==="login"&&(password.length<3||password.length>50)){message("请检查密码长度。",true);return;}
+  setBusy(true);clearMessage();
+  try{
+    if(mode==="signup"){
+      const displayName=$("displayName").value.trim();
+      if(displayName&&!/^[\p{L}\p{N}\p{S} ,.'-]+$/u.test(displayName))throw new Error("显示名称包含不支持的字符，请调整后重试。");
+      const {verifier,challenge}=await createPKCE();
+      saveFlow("verify",verifier);
+      const options={locale:"zh",redirectTo:location.origin};
+      if(displayName)options.displayName=displayName;
+      const result=await api("/signup/email-password",{email,password,options,codeChallenge:challenge});
+      if(result.session){
+        clearFlow();persistSession(result.session);
+        message("账号创建成功，已登录。");
+      }else{
+        message("验证邮件已发送至 "+email+"。请在同一浏览器打开邮件中的验证链接；验证完成后会自动建立登录会话。");
+      }
+    }else{
+      const result=await api("/signin/email-password",{email,password});
+      if(result.session){
+        clearFlow();persistSession(result.session);
+      }else if(result.ticket){
+        throw new Error("此账号启用了额外验证方式，当前页面暂不支持该验证步骤。");
+      }else{
+        throw new Error("认证服务未返回登录会话，请稍后重试。");
+      }
+    }
+  }catch(error){message(friendlyError(error),true);}
+  finally{setBusy(false);}
+});
+
+$("forgot").addEventListener("click",async()=>{
+  if(busy)return;
+  const email=$("email").value.trim().toLowerCase();
+  if(!email){message("请先填写注册邮箱。",true);$("email").focus();return;}
+  busy=true;$("forgot").disabled=true;clearMessage();
+  try{
+    const {verifier,challenge}=await createPKCE();
+    saveFlow("reset",verifier);
+    await api("/user/password/reset",{email,options:{redirectTo:location.origin},codeChallenge:challenge});
+    message("如果该邮箱已注册，Nhost 会发送密码重置邮件。请在同一浏览器打开邮件链接。");
+  }catch(error){message(friendlyError(error),true);}
+  finally{busy=false;$("forgot").disabled=false;}
+});
+
+$("resetForm")?.addEventListener("submit",async event=>{
+  event.preventDefault();
+  if(busy||!session)return;
+  const p1=$("newPassword").value,p2=$("confirmPassword").value;
+  if(p1.length<8||p1.length>50){$("resetMessage").textContent="新密码需为 8–50 位。";return;}
+  if(p1!==p2){$("resetMessage").textContent="两次输入的密码不一致。";return;}
+  busy=true;$("resetSubmit").disabled=true;
+  try{
+    await api("/user/password",{newPassword:p1},session.accessToken);
+    clearSession();clearFlow();$("resetMessage").textContent="密码已更新，请使用新密码重新登录。";
+    $("resetForm").reset();
+    setTimeout(()=>{showAuth();setMode("login");message("密码已更新，请登录。");},900);
+  }catch(error){$("resetMessage").textContent=friendlyError(error);}
+  finally{busy=false;$("resetSubmit").disabled=false;}
+});
+
+$("logout").addEventListener("click",async()=>{
+  const old=session;
+  clearSession();clearFlow();showAuth();setMode("login");
+  if(old?.accessToken){try{await api("/signout",{all:false},old.accessToken);}catch(e){}}
+  message("已安全退出当前账号。");
+});
+
+async function handleCallback(){
+  const params=new URLSearchParams(location.search);
+  const code=params.get("code");
+  const callbackError=params.get("error");
+  if(callbackError){
+    history.replaceState({},"",location.pathname);
+    clearFlow();message("验证未完成："+(params.get("error_description")||callbackError),true);return;
+  }
+  if(!code)return;
+  const verifier=localStorage.getItem(STORE.verifier);
+  const flow=localStorage.getItem(STORE.flow)||"verify";
+  history.replaceState({},"",location.pathname);
+  if(!verifier){message("找不到本次验证的安全凭据。请使用发起注册或重置请求的同一浏览器重新操作。",true);return;}
+  try{
+    const result=await api("/token/exchange",{code,codeVerifier:verifier});
+    clearFlow();persistSession(result);
+    if(flow==="reset"){
+      showReset();
+      $("resetMessage").textContent="身份验证成功，请设置新密码。";
+    }else{
+      message("邮箱验证成功，已自动登录。");
+    }
+  }catch(error){
+    clearFlow();message("验证处理失败："+friendlyError(error),true);
+  }
+}
+async function boot(){
+  try{
+    await handleCallback();
+    if(new URLSearchParams(location.search).has("code"))return;
+    await initSavedSession();
+  }catch(error){message(friendlyError(error),true);}
+}
+boot();
 </script></body></html>
