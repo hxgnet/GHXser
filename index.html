@@ -272,8 +272,9 @@ async function handleCallback(){
 }
 async function boot(){
   try{
+    const hasCallback=new URLSearchParams(location.search).has("code")||new URLSearchParams(location.search).has("error");
     await handleCallback();
-    if(new URLSearchParams(location.search).has("code"))return;
+    if(hasCallback)return;
     await initSavedSession();
   }catch(error){message(friendlyError(error),true);}
 }
